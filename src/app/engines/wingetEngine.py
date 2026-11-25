@@ -1,20 +1,18 @@
+"""WingetEngine — установка пакетов через winget (Windows)."""
+
+from __future__ import annotations
+
 import os
-import sys
-import subprocess
-import threading
 import shutil
-import traceback
-import re
-import time
-import queue
-from tkinter import Label, ttk
-from typing import List, Optional
+import threading
+from typing import Callable, List, Optional
 
 from utils.logging import logger
-from .baseEngine import InstallEngine
+from .baseEngine import InstallEngine, RC_ALREADY_INSTALLED, RC_CANCELLED
 
 
-def _find_winget() -> str | None:
+def _find_winget() -> Optional[str]:
+    """Найти winget в PATH или по стандартному пути."""
     winget = shutil.which("winget")
     if winget:
         return winget
@@ -28,14 +26,27 @@ def _find_winget() -> str | None:
 
 def winget_install(
     action: str,
-    ttk_log_widget: Label,
-    ttk_progress_bar: ttk.Progressbar,
+    on_log: Optional[Callable[[str], None]] = None,
+    on_progress: Optional[Callable[[int], None]] = None,
     packages: Optional[List[str]] = None,
     winget_args: Optional[List[str]] = None,
     thread_name: str = "WingetWorker",
-    cancel_event: threading.Event = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
+    """Установить пакеты через winget в фоновом потоке.
 
+    Args:
+        action: "install" (или другая команда winget).
+        on_log: колбэк для лога.
+        on_progress: колбэк прогресса (0–100).
+        packages: список ID пакетов.
+        winget_args: дополнительные аргументы winget.
+        thread_name: имя потока.
+        cancel_event: событие отмены.
+
+    Returns:
+        Поток с атрибутами failed_packages и already_installed.
+    """
     packages_list = list(packages) if packages else []
     default_args = [
         "--silent",
@@ -44,55 +55,92 @@ def winget_install(
     ]
     cmd_args = default_args + (list(winget_args) if winget_args else [])
 
+    already_pats = [
+        r"already installed",
+        r"уже установлен",
+        r"No applicable installer",
+        r"No newer package version",
+    ]
+    error_pats = [
+        r"404\s+Not\s+Found",
+        r"No package found",
+        r"Не удалось найти",
+        r"failed",
+    ]
+
     engine = InstallEngine(timeout=120)
 
-    def worker():
+    def worker() -> None:
         total = len(packages_list)
-        winget_thread.failed_packages = []
+        current = threading.current_thread()
+        current.failed_packages = []
+        current.already_installed = []
+
         if total == 0:
+            if on_log:
+                on_log("[Winget] Нет пакетов для установки.")
             return
+
+        if on_progress:
+            on_progress(0)
 
         winget_exe = _find_winget()
         if not winget_exe:
             logger.error("winget.exe не найден.")
-            winget_thread.failed_packages = packages_list
+            current.failed_packages = packages_list
+            if on_log:
+                on_log("[Winget] winget.exe не найден. Установите App Installer.")
             return
-
-        try:
-            ttk_progress_bar.after(
-                0, lambda: ttk_progress_bar.configure(maximum=max(total, 1), value=0)
-            )
-        except Exception:
-            pass
 
         success_count = 0
         fail_count = 0
+        already_count = 0
 
         for i, package in enumerate(packages_list, start=1):
+            if cancel_event and cancel_event.is_set():
+                if on_log:
+                    on_log(f"[Winget] Установка {package} отменена.")
+                break
+
             cmd = [winget_exe, action, "--id", package] + cmd_args
 
             rc = engine.run_process(
                 cmd=cmd,
-                log_widget=ttk_log_widget,
-                progress_bar=ttk_progress_bar,
                 package_label=package,
                 package_index=i,
                 package_total=total,
+                progress_regex=r"(\d+)\s*%",
+                error_patterns=error_pats,
+                already_installed_patterns=already_pats,
                 cancel_event=cancel_event,
+                on_log=on_log,
+                on_progress=on_progress,
             )
 
             if rc in (0, 3010):
                 success_count += 1
+            elif rc == RC_ALREADY_INSTALLED:
+                already_count += 1
+                current.already_installed.append(package)
+            elif rc == RC_CANCELLED:
+                if on_log:
+                    on_log(f"[Winget] Установка {package} отменена.")
+                break
             else:
                 fail_count += 1
-                winget_thread.failed_packages.append(package)
+                current.failed_packages.append(package)
 
-            ttk_progress_bar.after(0, lambda i=i: ttk_progress_bar.config(value=i))
+            if on_progress:
+                on_progress(int((i / total) * 100))
 
-        summary = f"Winget завершен. Успешно: {success_count}, ошибок: {fail_count} из {total}."
+        summary = (
+            f"Winget завершён. Установлено: {success_count}, "
+            f"уже было: {already_count}, ошибок: {fail_count}."
+        )
         logger.info(summary)
-        ttk_log_widget.after(0, lambda s=summary: ttk_log_widget.config(text=s))
+        if on_log:
+            on_log(summary)
 
-    winget_thread = threading.Thread(target=worker, daemon=True, name=thread_name)
-    winget_thread.start()
-    return winget_thread
+    thread = threading.Thread(target=worker, daemon=True, name=thread_name)
+    thread.start()
+    return thread

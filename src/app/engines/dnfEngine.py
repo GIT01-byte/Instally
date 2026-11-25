@@ -1,24 +1,40 @@
+"""DnfEngine — установка пакетов через dnf (Fedora/RedOS/CentOS)."""
+
+from __future__ import annotations
+
 import os
 import threading
-from tkinter import Label, ttk
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from utils.logging import logger
-from .baseEngine import InstallEngine
+from .baseEngine import InstallEngine, RC_ALREADY_INSTALLED, RC_CANCELLED
 
 DNF_EXE = "/usr/bin/dnf"
 
 
 def dnf_install(
     action: str,
-    ttk_log_widget: Label,
-    ttk_progress_bar: ttk.Progressbar,
+    on_log: Optional[Callable[[str], None]] = None,
+    on_progress: Optional[Callable[[int], None]] = None,
     packages: Optional[List[str]] = None,
     dnf_args: Optional[List[str]] = None,
     thread_name: str = "DnfWorker",
-    cancel_event: threading.Event = None,  # <--- ДОБАВЛЕНО
+    cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
+    """Установить пакеты через dnf в фоновом потоке.
 
+    Args:
+        action: "install" (или другая команда dnf).
+        on_log: колбэк для лога.
+        on_progress: колбэк прогресса (0–100).
+        packages: список пакетов.
+        dnf_args: дополнительные аргументы dnf.
+        thread_name: имя потока.
+        cancel_event: событие отмены.
+
+    Returns:
+        Поток с атрибутами failed_packages и already_installed.
+    """
     packages_list = list(packages) if packages else []
     dnf_args_list = list(dnf_args) if dnf_args else []
     if "-y" not in dnf_args_list:
@@ -28,52 +44,84 @@ def dnf_install(
     env["LANG"] = "C.UTF-8"
     env["LC_ALL"] = "C.UTF-8"
 
+    already_pats = [
+        r"already installed",
+        r"is already installed",
+        r"Nothing to do",
+        r"Nothing to download",
+    ]
+    error_pats = [
+        r"No match for argument",
+        r"Error:",
+        r"Failed:",
+    ]
+
     engine = InstallEngine(timeout=120)
 
-    def worker():
+    def worker() -> None:
         total = len(packages_list)
-        dnf_thread.failed_packages = []
-        dnf_thread.already_installed = []
+        current = threading.current_thread()
+        current.failed_packages = []
+        current.already_installed = []
+
         if total == 0:
+            if on_log:
+                on_log("[Dnf] Нет пакетов для установки.")
             return
 
-        try:
-            ttk_progress_bar.after(
-                0, lambda: ttk_progress_bar.configure(maximum=max(total, 1), value=0)
-            )
-        except Exception:
-            pass
+        if on_progress:
+            on_progress(0)
 
         success_count = 0
         fail_count = 0
+        already_count = 0
 
         for i, package in enumerate(packages_list, start=1):
+            if cancel_event and cancel_event.is_set():
+                if on_log:
+                    on_log(f"[Dnf] Установка {package} отменена.")
+                break
+
             cmd = [DNF_EXE, action, package] + dnf_args_list
 
             rc = engine.run_process(
                 cmd=cmd,
-                log_widget=ttk_log_widget,
-                progress_bar=ttk_progress_bar,
                 package_label=package,
                 package_index=i,
                 package_total=total,
                 progress_regex=r"\[\s*(\d+)\s*%\]",
+                error_patterns=error_pats,
+                already_installed_patterns=already_pats,
                 env=env,
-                cancel_event=cancel_event,  # <--- ДОБАВЛЕНО
+                cancel_event=cancel_event,
+                on_log=on_log,
+                on_progress=on_progress,
             )
 
-            if rc == 0:
+            if rc in (0, 3010):
                 success_count += 1
+            elif rc == RC_ALREADY_INSTALLED:
+                already_count += 1
+                current.already_installed.append(package)
+            elif rc == RC_CANCELLED:
+                if on_log:
+                    on_log(f"[Dnf] Установка {package} отменена.")
+                break
             else:
                 fail_count += 1
-                dnf_thread.failed_packages.append(package)
+                current.failed_packages.append(package)
 
-            ttk_progress_bar.after(0, lambda i=i: ttk_progress_bar.config(value=i))
+            if on_progress:
+                on_progress(int((i / total) * 100))
 
-        summary = f"Готово. Успешно: {success_count}, ошибок: {fail_count} из {total}."
+        summary = (
+            f"Dnf завершён. Установлено: {success_count}, "
+            f"уже было: {already_count}, ошибок: {fail_count}."
+        )
         logger.info(summary)
-        ttk_log_widget.after(0, lambda s=summary: ttk_log_widget.config(text=s))
+        if on_log:
+            on_log(summary)
 
-    dnf_thread = threading.Thread(target=worker, daemon=True, name=thread_name)
-    dnf_thread.start()
-    return dnf_thread
+    thread = threading.Thread(target=worker, daemon=True, name=thread_name)
+    thread.start()
+    return thread

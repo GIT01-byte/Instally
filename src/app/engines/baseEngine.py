@@ -1,3 +1,4 @@
+from typing import Callable
 import os
 import sys
 import subprocess
@@ -6,17 +7,20 @@ import traceback
 import re
 import time
 import queue
-from tkinter import Label, ttk
-from typing import List, Dict
 
 from utils.logging import logger
+
+RC_CANCELLED = -1
+RC_ALREADY_INSTALLED = -2
+RC_CUSTOM_ERROR = -404
 
 
 class InstallEngine:
     """Базовый класс для всех пакетных менеджеров."""
 
-    def __init__(self, timeout: int = 120):
+    def __init__(self, timeout: int = 120) -> None:
         self.timeout = timeout
+        self.last_install_path = ""  # <--- НОВОЕ: сюда сохраняем найденный путь
 
     def _get_console_encoding(self) -> str:
         try:
@@ -29,35 +33,50 @@ class InstallEngine:
             pass
         return "utf-8"
 
-    def _update_ui(
-        self,
-        text: str | None,
-        percent: int | None,
-        log_widget: Label,
-        progress_bar: ttk.Progressbar,
-    ):
-        if text:
-            log_widget.after(0, lambda t=text: log_widget.config(text=t))
-        if percent is not None:
-            progress_bar.after(0, lambda v=percent: progress_bar.config(value=v))
+    def _emit_log(self, text: str | None, on_log: Callable[[str], None] | None) -> None:
+        if text is None or on_log is None:
+            return
+        try:
+            on_log(text)
+        except Exception:
+            pass
+
+    def _emit_progress(
+        self, percent: int | None, on_progress: Callable[[int], None] | None
+    ) -> None:
+        if percent is None or on_progress is None:
+            return
+        try:
+            on_progress(percent)
+        except Exception:
+            pass
 
     def run_process(
         self,
-        cmd: List[str],
-        log_widget: Label,
-        progress_bar: ttk.Progressbar,
+        cmd: list[str],
         package_label: str = "",
         package_index: int = 1,
         package_total: int = 1,
         progress_regex: str = r"(\d+)\s*%",
-        error_patterns: List[str] = None,
-        already_installed_patterns: List[str] = None,
-        env: Dict[str, str] = None,
-        cancel_event: threading.Event = None,
+        error_patterns: list[str] | None = None,
+        already_installed_patterns: list[str] | None = None,
+        env: dict[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_log: Callable[[str], None] | None = None,
+        on_progress: Callable[[int], None] | None = None,
     ) -> int:
+        """Выполнить команду с потоковой передачей лога и прогресса."""
         prefix = f"[{package_index}/{package_total}] {package_label}".strip()
-        logger.info(f"Запуск ({prefix}): {' '.join(cmd)}")
-        self._update_ui(f"{prefix}: Запуск...", None, log_widget, progress_bar)
+        logger.info("Запуск ({}): {}", prefix, " ".join(cmd))
+
+        self.last_install_path = ""  # <--- Сбрасываем путь перед запуском
+        self._emit_log(f"{prefix}: Запуск...", on_log)
+
+        # Регулярка для поиска пути установки (MSI, InnoSetup, NSIS)
+        path_regex = re.compile(
+            r"(?:install location|Installing to|Target directory|installed to|Install Dir|Directory):\s*([A-Z]:\\[^\r\n]+)",
+            re.IGNORECASE,
+        )
 
         try:
             CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -73,7 +92,7 @@ class InstallEngine:
                 env=env,
             )
 
-            output_queue = queue.Queue()
+            output_queue: queue.Queue[str] = queue.Queue()
 
             def enqueue_output(out, q):
                 try:
@@ -84,21 +103,17 @@ class InstallEngine:
                     pass
 
             t_reader = threading.Thread(
-                target=enqueue_output, args=(process.stdout, output_queue), daemon=True
+                target=enqueue_output,
+                args=(process.stdout, output_queue),
+                daemon=True,
             )
             t_reader.start()
 
             progress_re = re.compile(progress_regex)
-            compiled_errors = (
-                [re.compile(p, re.IGNORECASE) for p in error_patterns]
-                if error_patterns
-                else []
-            )
-            compiled_already = (
-                [re.compile(p, re.IGNORECASE) for p in already_installed_patterns]
-                if already_installed_patterns
-                else []
-            )
+            compiled_errors = [re.compile(p, re.I) for p in (error_patterns or [])]
+            compiled_already = [
+                re.compile(p, re.I) for p in (already_installed_patterns or [])
+            ]
 
             last_activity = time.time()
             has_custom_error = False
@@ -106,72 +121,51 @@ class InstallEngine:
 
             while True:
                 if cancel_event and cancel_event.is_set():
-                    logger.warning(f"Задача отменена пользователем. Убиваем {prefix}.")
-                    try:
-                        process.kill()
-                        process.wait(timeout=3)
-                        if process.stdout:
-                            process.stdout.close()
-                    except Exception:
-                        pass
-                    return -1
+                    logger.warning("Задача отменена. Убиваем {}.", prefix)
+                    self._kill_process(process)
+                    return RC_CANCELLED
 
                 try:
                     line = output_queue.get(timeout=1.0)
                     last_activity = time.time()
 
-                    cleaned_line = line.replace("\r", "").strip()
-                    if not cleaned_line:
+                    cleaned = line.replace("\r", "").strip()
+                    if not cleaned:
                         continue
 
-                    if "winget" in cmd[0].lower() or "snap" in cmd[0].lower():
-                        cleaned_line = re.sub(
-                            r"[█▓▒░\\|/\-]+", "", cleaned_line
-                        ).strip()
-                        if not cleaned_line:
+                    # Ищем путь установки
+                    m_path = path_regex.search(cleaned)
+                    if m_path:
+                        # Очищаем от возможных кавычек или мусора в конце
+                        found_path = m_path.group(1).strip().strip('"').strip("'")
+                        self.last_install_path = found_path
+
+                    if cmd and ("winget" in cmd[0].lower() or "snap" in cmd[0].lower()):
+                        cleaned = re.sub(r"[█▓▒░\\|/\-]+", "", cleaned).strip()
+                        if not cleaned:
                             continue
 
-                    if compiled_already and any(
-                        p.search(cleaned_line) for p in compiled_already
-                    ):
+                    if any(p.search(cleaned) for p in compiled_already):
                         is_already_installed = True
-                        self._update_ui(
-                            f"{prefix} [УЖЕ УСТАНОВЛЕНО]: {cleaned_line}",
-                            None,
-                            log_widget,
-                            progress_bar,
-                        )
+                        self._emit_log(f"{prefix} [УЖЕ УСТАНОВЛЕНО]: {cleaned}", on_log)
                         continue
 
-                    if compiled_errors and any(
-                        p.search(cleaned_line) for p in compiled_errors
-                    ):
+                    if any(p.search(cleaned) for p in compiled_errors):
                         has_custom_error = True
-                        self._update_ui(
-                            f"{prefix} [ОШИБКА]: {cleaned_line}",
-                            None,
-                            log_widget,
-                            progress_bar,
-                        )
+                        self._emit_log(f"{prefix} [ОШИБКА]: {cleaned}", on_log)
                         continue
 
-                    m = progress_re.search(cleaned_line)
+                    m = progress_re.search(cleaned)
                     if m:
                         try:
                             percent = int(m.group(1))
-                            self._update_ui(
-                                f"{prefix}: {cleaned_line}",
-                                percent,
-                                log_widget,
-                                progress_bar,
-                            )
+                            self._emit_log(f"{prefix}: {cleaned}", on_log)
+                            self._emit_progress(percent, on_progress)
                             continue
                         except ValueError:
                             pass
 
-                    self._update_ui(
-                        f"{prefix}: {cleaned_line}", None, log_widget, progress_bar
-                    )
+                    self._emit_log(f"{prefix}: {cleaned}", on_log)
 
                 except queue.Empty:
                     if (
@@ -182,31 +176,33 @@ class InstallEngine:
                         break
 
                     if time.time() - last_activity > self.timeout:
-                        logger.error(
-                            f"Таймаут бездействия ({self.timeout} сек). Убиваем {prefix}."
-                        )
-                        self._update_ui(
-                            f"{prefix}: ТАЙМАУТ...", None, log_widget, progress_bar
-                        )
-                        try:
-                            process.kill()
-                            process.wait(timeout=5)
-                            if process.stdout:
-                                process.stdout.close()
-                        except Exception:
-                            pass
-                        return -1
+                        logger.error("Таймаут ({}s). Убиваем {}.", self.timeout, prefix)
+                        self._emit_log(f"{prefix}: ТАЙМАУТ...", on_log)
+                        self._kill_process(process)
+                        return RC_CANCELLED
 
             process.wait()
             rc = process.returncode
 
             if has_custom_error and rc in (0, None):
-                rc = -404
+                rc = RC_CUSTOM_ERROR
             elif is_already_installed and rc in (0, None):
-                rc = -2
+                rc = RC_ALREADY_INSTALLED
 
-            return rc if rc is not None else -1
+            return rc if rc is not None else RC_CANCELLED
 
         except Exception as e:
-            logger.critical(f"Ошибка процесса {prefix}: {e}\n{traceback.format_exc()}")
-            return -1
+            logger.critical(
+                "Ошибка процесса {}: {}\n{}", prefix, e, traceback.format_exc()
+            )
+            return RC_CANCELLED
+
+    @staticmethod
+    def _kill_process(process: subprocess.Popen) -> None:
+        try:
+            process.kill()
+            process.wait(timeout=3)
+            if process.stdout:
+                process.stdout.close()
+        except Exception:
+            pass

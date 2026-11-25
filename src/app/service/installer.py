@@ -1,11 +1,17 @@
+"""Оркестратор установки: выбирает движок по ОС и запускает цепочки fallback."""
+
+from __future__ import annotations
+
 import platform
-import threading
 import shutil
-from tkinter import Label, ttk
-from typing import List, Optional
+import threading
+from typing import Callable, List, Optional
+
+from utils.logging import logger
 
 
 def _detect_engine() -> str:
+    """Определить пакетный менеджер по ОС."""
     system = platform.system().lower()
     if system == "windows":
         return "choco"
@@ -34,31 +40,26 @@ def _detect_engine() -> str:
 
 def install(
     action: str,
-    ttk_log_widget: Label,
-    ttk_progress_bar: ttk.Progressbar,
+    on_log: Optional[Callable[[str], None]] = None,
+    on_progress: Optional[Callable[[int], None]] = None,
     packages: Optional[List[str]] = None,
     args: Optional[List[str]] = None,
     winget_mapping: Optional[dict] = None,
     snap_mapping: Optional[dict] = None,
-    cancel_event: threading.Event = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
-
+    """Запустить установку пакетов через подходящий движок (в фоновом потоке)."""
     engine = _detect_engine()
-    try:
-        from utils.logging import logger
-
-        logger.info(f"[Installer] Выбран движок: {engine}")
-    except Exception:
-        print(f"[Installer] Выбран движок: {engine}")
+    logger.info("[Installer] Выбран движок: {}", engine)
 
     if engine == "choco":
         from engines.chocoEngine import choco_install
         from engines.wingetEngine import winget_install
 
-        def chain_worker():
-            current_thread = threading.current_thread()
-            current_thread.failed_packages = []
-            current_thread.already_installed = []
+        def chain_worker() -> None:
+            current = threading.current_thread()
+            current.failed_packages = []
+            current.already_installed = []
 
             pkgs = list(packages) if packages else []
             if not pkgs:
@@ -66,61 +67,50 @@ def install(
 
             choco_thread = choco_install(
                 action=action,
-                ttk_log_widget=ttk_log_widget,
-                ttk_progress_bar=ttk_progress_bar,
+                on_log=on_log,
+                on_progress=on_progress,
                 packages=pkgs,
                 choco_args=args,
                 cancel_event=cancel_event,
             )
-            if hasattr(choco_thread, "join"):
-                choco_thread.join()
+            choco_thread.join()
 
             failed = getattr(choco_thread, "failed_packages", [])
             already = getattr(choco_thread, "already_installed", [])
-            current_thread.already_installed = already
+            current.already_installed = already
 
             if not failed or (cancel_event and cancel_event.is_set()):
                 return
 
-            winget_pkgs = []
-            for p in failed:
-                if winget_mapping and p in winget_mapping and winget_mapping[p]:
-                    winget_pkgs.append(winget_mapping[p])
-                else:
-                    winget_pkgs.append(p)
-
-            ttk_log_widget.after(
-                0, lambda: ttk_log_widget.config(text="[Choco упал] Запуск Winget...")
-            )
+            winget_pkgs = [
+                winget_mapping[p] if winget_mapping and p in winget_mapping else p
+                for p in failed
+            ]
+            if on_log:
+                on_log("[Choco упал] Запуск Winget...")
 
             winget_thread = winget_install(
                 action="install",
-                ttk_log_widget=ttk_log_widget,
-                ttk_progress_bar=ttk_progress_bar,
+                on_log=on_log,
+                on_progress=on_progress,
                 packages=winget_pkgs,
                 cancel_event=cancel_event,
             )
-            if hasattr(winget_thread, "join"):
-                winget_thread.join()
+            winget_thread.join()
+            current.failed_packages = getattr(winget_thread, "failed_packages", [])
 
-            current_thread.failed_packages = getattr(
-                winget_thread, "failed_packages", []
-            )
-
-        chain_thread = threading.Thread(
-            target=chain_worker, daemon=True, name="ChainWorker"
-        )
-        chain_thread.start()
-        return chain_thread
+        thread = threading.Thread(target=chain_worker, daemon=True, name="ChainWorker")
+        thread.start()
+        return thread
 
     if engine == "apt":
         from engines.aptEngine import apt_install
         from engines.snapEngine import snap_install
 
-        def apt_chain_worker():
-            current_thread = threading.current_thread()
-            current_thread.failed_packages = []
-            current_thread.already_installed = []
+        def apt_chain_worker() -> None:
+            current = threading.current_thread()
+            current.failed_packages = []
+            current.already_installed = []
 
             pkgs = list(packages) if packages else []
             if not pkgs:
@@ -128,18 +118,17 @@ def install(
 
             apt_thread = apt_install(
                 action=action,
-                ttk_log_widget=ttk_log_widget,
-                ttk_progress_bar=ttk_progress_bar,
+                on_log=on_log,
+                on_progress=on_progress,
                 packages=pkgs,
                 apt_args=args,
                 cancel_event=cancel_event,
             )
-            if hasattr(apt_thread, "join"):
-                apt_thread.join()
+            apt_thread.join()
 
             failed = getattr(apt_thread, "failed_packages", [])
             already = getattr(apt_thread, "already_installed", [])
-            current_thread.already_installed = already
+            current.already_installed = already
 
             if not failed or (cancel_event and cancel_event.is_set()):
                 return
@@ -160,27 +149,24 @@ def install(
             if not snap_pkgs:
                 return
 
-            ttk_log_widget.after(
-                0, lambda: ttk_log_widget.config(text="[Apt упал] Запуск Snap...")
-            )
+            if on_log:
+                on_log("[Apt упал] Запуск Snap...")
 
             snap_thread = snap_install(
                 action="install",
-                ttk_log_widget=ttk_log_widget,
-                ttk_progress_bar=ttk_progress_bar,
+                on_log=on_log,
+                on_progress=on_progress,
                 packages=snap_pkgs,
                 cancel_event=cancel_event,
             )
-            if hasattr(snap_thread, "join"):
-                snap_thread.join()
+            snap_thread.join()
+            current.failed_packages = getattr(snap_thread, "failed_packages", [])
 
-            current_thread.failed_packages = getattr(snap_thread, "failed_packages", [])
-
-        chain_thread = threading.Thread(
+        thread = threading.Thread(
             target=apt_chain_worker, daemon=True, name="AptSnapWorker"
         )
-        chain_thread.start()
-        return chain_thread
+        thread.start()
+        return thread
 
     if engine == "snap":
         from engines.snapEngine import snap_install
@@ -190,17 +176,14 @@ def install(
             for p in packages:
                 if snap_mapping and p in snap_mapping:
                     data = snap_mapping[p]
-                    if isinstance(data, tuple):
-                        snap_pkgs.append(data)
-                    else:
-                        snap_pkgs.append((data, False))
+                    snap_pkgs.append(data if isinstance(data, tuple) else (data, False))
                 else:
                     snap_pkgs.append((p, False))
 
         return snap_install(
             action=action,
-            ttk_log_widget=ttk_log_widget,
-            ttk_progress_bar=ttk_progress_bar,
+            on_log=on_log,
+            on_progress=on_progress,
             packages=snap_pkgs,
             snap_args=args,
             cancel_event=cancel_event,
@@ -211,22 +194,25 @@ def install(
 
         return dnf_install(
             action=action,
-            ttk_log_widget=ttk_log_widget,
-            ttk_progress_bar=ttk_progress_bar,
+            on_log=on_log,
+            on_progress=on_progress,
             packages=packages,
             dnf_args=args,
             cancel_event=cancel_event,
         )
 
-    ttk_log_widget.after(0, lambda: ttk_log_widget.config(text="ОС не поддерживается"))
-    dummy_thread = threading.Thread(target=lambda: None, daemon=True)
-    dummy_thread.failed_packages = packages or []
-    dummy_thread.already_installed = []
-    dummy_thread.start()
-    return dummy_thread
+    # ОС не поддерживается
+    if on_log:
+        on_log("ОС не поддерживается")
+    dummy = threading.Thread(target=lambda: None, daemon=True)
+    dummy.failed_packages = packages or []
+    dummy.already_installed = []
+    dummy.start()
+    return dummy
 
 
-def clear_cache():
+def clear_cache() -> None:
+    """Очистить кэш текущего пакетного менеджера."""
     engine = _detect_engine()
     if engine == "choco":
         from engines.chocoEngine import clear_choco_cache
@@ -241,10 +227,4 @@ def clear_cache():
 
         return clear_dnf_cache()
     if engine == "snap":
-        try:
-            from utils.logging import logger
-
-            logger.info("[Snap] Очистка кэша не требуется.")
-        except Exception:
-            pass
-        return
+        logger.info("[Snap] Очистка кэша не требуется.")
