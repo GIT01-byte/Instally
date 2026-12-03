@@ -43,44 +43,52 @@
 - 🔐 **Автозапрос прав администратора** (UAC на Windows, root на Linux).
 
 ---
-
 ## 🏗️ Архитектура
 
 ```text
 src/
 ├── app/
-│   ├── main.py                 # Точка входа: каталог → UI → запуск
-│   └── config.py               # Дефолтные настройки, BASE_DIR (PyInstaller-aware)
-├── data/
-│   ├── catalog.py              # CATALOG = PROGRAMS_CATALOG
-│   ├── programs_catalog.py     # Встроенный каталог программ
-│   └── test_catalog.py         # Тестовые сценарии fallback
-├── engines/
-│   ├── baseEngine.py           # Общий раннер subprocess (лог, прогресс, отмена)
-│   ├── chocoEngine.py          # Chocolatey (Windows)
-│   ├── wingetEngine.py         # Winget (Windows)
-│   ├── aptEngine.py            # APT (Debian/Ubuntu)
-│   ├── dnfEngine.py            # DNF (Fedora/RedOS)
-│   ├── snapEngine.py           # Snap (Linux)
-│   └── zipEngine.py            # Скачивание и распаковка ZIP
-├── service/
-│   └── installer.py            # Оркестратор: выбор движка + fallback-цепочки
-├── frontend/
-│   ├── main_window.py          # Главное окно (PyQt6)
-│   ├── qt_adapter.py           # Мост бэкенд ↔ UI (сигналы)
-│   ├── qt_task_manager.py      # Очередь задач + отмена
-│   ├── styles.py               # Цвета и QSS
-│   └── widgets/
-│       ├── app_card.py         # Карточка приложения
-│       ├── task_queue.py       # Очередь задач
-│       ├── activity_rings.py   # Кольца визуализации тестов
-│       └── service_menu.py     # Сервисное меню
-├── tests/
-│   └── test_programm_founds.py # Проверка наличия пакетов в репозиториях
-└── utils/
-    ├── logging.py              # Loguru: консоль + файл с ротацией
-    └── os_handling.py          # Проверка/запрос прав администратора
+│   ├── core/
+│   │   └── config.py               # Дефолтные настройки, BASE_DIR (PyInstaller-aware)
+│   ├── data/
+│   │   ├── catalog.py              # CATALOG = PROGRAMS_CATALOG
+│   │   ├── programs_catalog.py     # Встроенный каталог программ
+│   │   └── test_catalog.py         # Тестовые сценарии fallback
+│   ├── engines/
+│   │   ├── aptEngine.py            # APT (Debian/Ubuntu)
+│   │   ├── baseEngine.py           # Общий раннер subprocess (лог, прогресс, отмена)
+│   │   ├── chocoEngine.py          # Chocolatey (Windows)
+│   │   ├── dnfEngine.py            # DNF (Fedora/RedOS)
+│   │   ├── snapEngine.py           # Snap (Linux)
+│   │   ├── wingetEngine.py         # Winget (Windows)
+│   │   └── zipEngine.py            # Скачивание и распаковка ZIP
+│   ├── frontend/
+│   │   ├── widgets/
+│   │   │   ├── activity_rings.py   # Кольца визуализации тестов
+│   │   │   ├── app_card.py         # Карточка приложения
+│   │   │   ├── service_menu.py     # Сервисное меню
+│   │   │   └── task_queue.py       # Очередь задач
+│   │   ├── main_window.py          # Главное окно (PyQt6)
+│   │   ├── qt_adapter.py           # Мост бэкенд ↔ UI (сигналы)
+│   │   ├── qt_task_manager.py      # Очередь задач + отмена
+│   │   └── styles.py               # Цвета и QSS
+│   ├── service/
+│   │   └── installer.py            # Оркестратор: выбор движка + fallback-цепочки
+│   ├── tests/
+│   │   └── test_programm_founds.py # Проверка наличия пакетов в репозиториях
+│   ├── utils/
+│   │   ├── logging.py              # Loguru: консоль + файл с ротацией
+│   │   └── os_handling.py          # Проверка/запрос прав администратора
+│   └── main.py                     # Точка входа: каталог → UI → запуск
+├── logs/
+│   └── app.log                     # Журнал работы приложения
+├── tools/
+│   └── build.sh                    # Скрипт автоматической сборки проекта
+├── icon.icns                       # Иконка приложения (macOS)
+├── icon.ico                        # Иконка приложения (Windows)
+└── requirements.txt                # Список зависимостей проекта (pip)
 ```
+
 
 ### Поток установки
 
@@ -117,7 +125,7 @@ callbacks: on_log / on_progress → UiAdapter → сигналы Qt → UI
 ### Установка
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/GIT01-byte/Instally
 cd Instally
 
 # через Poetry
