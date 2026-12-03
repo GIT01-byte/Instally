@@ -1,9 +1,13 @@
-name: Build Executables
+name: Build and Release
 
 on:
     push:
         branches: [main, master]
+        tags: ["v*"]
     workflow_dispatch:
+
+permissions:
+    contents: write
 
 jobs:
     # ==========================================
@@ -21,8 +25,10 @@ jobs:
 
                     - os: macos-latest
                       artifact_name: Instally-macOS
-                      build_cmd: poetry run pyinstaller --windowed --name "Instally" --icon=./src/icon.icns --add-data "./src/icon.icns:." ./src/app/main.py
-                      output_path: dist/Instally.app
+                      build_cmd: |
+                          poetry run pyinstaller --windowed --name "Instally" --icon=./src/icon.icns --add-data "./src/icon.icns:." ./src/app/main.py
+                          cd dist && zip -r Instally-macOS.zip Instally.app
+                      output_path: dist/Instally-macOS.zip
 
         runs-on: ${{ matrix.os }}
 
@@ -97,3 +103,24 @@ jobs:
               with:
                   name: Instally-Linux-${{ matrix.arch }}
                   path: dist/Instally-linux-${{ matrix.arch }}
+
+    # ==========================================
+    # 3. ПУБЛИКАЦИЯ В GITHUB RELEASES (только по тегу v*)
+    # ==========================================
+    release:
+        needs: [build-desktop, build-linux]
+        if: startsWith(github.ref, 'refs/tags/v')
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Download all artifacts
+              uses: actions/download-artifact@v4
+              with:
+                  path: ./artifacts
+                  merge-multiple: true
+
+            - name: Create GitHub Release
+              uses: softprops/action-gh-release@v2
+              with:
+                  generate_release_notes: true
+                  files: ./artifacts/*
