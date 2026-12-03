@@ -1,22 +1,27 @@
 name: Build Executables
 
-on: [push, workflow_dispatch]
+on:
+    push:
+        branches: [main, master]
+    workflow_dispatch:
 
 jobs:
-    build:
+    # ==========================================
+    # 1. СБОРКА ДЛЯ WINDOWS И MACOS (PyInstaller)
+    # ==========================================
+    build-desktop:
         strategy:
+            fail-fast: false
             matrix:
                 include:
-                    # --- СБОРКА ДЛЯ WINDOWS ---
                     - os: windows-latest
-                      artifact_name: Instally-Windows
+                      artifact_name: Instally-Windows-x64
                       build_cmd: poetry run pyinstaller --onefile --noconsole --name "Instally" --icon=./src/icon.ico --add-data "./src/icon.ico;." ./src/app/main.py
                       output_path: dist/Instally.exe
 
-                    # --- СБОРКА ДЛЯ MACOS ---
                     - os: macos-latest
                       artifact_name: Instally-macOS
-                      build_cmd: poetry run pyinstaller --windowed --name "Instally" --add-data "./src/icon.icns:." ./src/app/main.py
+                      build_cmd: poetry run pyinstaller --windowed --name "Instally" --icon=./src/icon.icns --add-data "./src/icon.icns:." ./src/app/main.py
                       output_path: dist/Instally.app
 
         runs-on: ${{ matrix.os }}
@@ -44,3 +49,37 @@ jobs:
               with:
                   name: ${{ matrix.artifact_name }}
                   path: ${{ matrix.output_path }}
+
+    # ==========================================
+    # 2. СБОРКА ДЛЯ LINUX (через src/tools/build.sh)
+    # ==========================================
+    build-linux:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                # Выберите нужные архитектуры из списка поддерживаемых вашим скриптом
+                arch: [x86_64, aarch64]
+                # Для полной сборки всех архитектур раскомментируйте строку ниже:
+                # arch: [ x86_64, aarch64, armv7l, i386, ppc64le, s390x, mips64, riscv64 ]
+
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v4
+
+            - name: Set up QEMU
+              uses: docker/setup-qemu-action@v3
+
+            - name: Make build.sh executable
+              run: chmod +x ./src/tools/build.sh
+
+            - name: Build Linux binary (${{ matrix.arch }})
+              run: |
+                  ./src/tools/build.sh ${{ matrix.arch }} src/app/main.py --imports "PyQt6, loguru"
+                  mv ./main-${{ matrix.arch }} ./Instally-linux-${{ matrix.arch }}
+
+            - name: Upload Linux Artifact
+              uses: actions/upload-artifact@v4
+              with:
+                  name: Instally-Linux-${{ matrix.arch }}
+                  path: ./Instally-linux-${{ matrix.arch }}
