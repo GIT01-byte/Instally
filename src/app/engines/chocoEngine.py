@@ -84,6 +84,7 @@ def choco_install(
         current = threading.current_thread()
         current.failed_packages = []
         current.already_installed = []
+        current.install_path = ""  # Инициализация пути
 
         if total == 0:
             if on_log:
@@ -121,6 +122,10 @@ def choco_install(
                 on_log=on_log,
                 on_progress=on_progress,
             )
+
+            # Забираем найденный путь
+            if getattr(engine, "last_install_path", ""):
+                current.install_path = engine.last_install_path
 
             if rc in (0, 3010):
                 success_count += 1

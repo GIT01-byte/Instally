@@ -20,7 +20,7 @@ class InstallEngine:
 
     def __init__(self, timeout: int = 120) -> None:
         self.timeout = timeout
-        self.last_install_path = ""  # <--- НОВОЕ: сюда сохраняем найденный путь
+        self.last_install_path = ""  # Сохраняем сюда найденный путь
 
     def _get_console_encoding(self) -> str:
         try:
@@ -69,13 +69,32 @@ class InstallEngine:
         prefix = f"[{package_index}/{package_total}] {package_label}".strip()
         logger.info("Запуск ({}): {}", prefix, " ".join(cmd))
 
-        self.last_install_path = ""  # <--- Сбрасываем путь перед запуском
+        self.last_install_path = ""  # Сброс пути перед запуском
         self._emit_log(f"{prefix}: Запуск...", on_log)
 
-        # Регулярка для поиска пути установки (MSI, InnoSetup, NSIS)
+        # Регулярное выражение для поиска пути установки в логах установщиков
         path_regex = re.compile(
-            r"(?:install location|Installing to|Target directory|installed to|Install Dir|Directory):\s*([A-Z]:\\[^\r\n]+)",
-            re.IGNORECASE,
+            r"""(?ix)
+    (?:
+        install\ location
+      | installing\ to
+      | target\ directory
+      | installed\ to
+      | install\ dir
+      | deployed\ to
+      | directory
+      | package\ installed\ to     # apt/dpkg иногда
+      | unpacking\ to              # dpkg
+    )
+    \s*[:\-]?\s*
+    ['"]?
+    (?P<path>
+        [A-Z]:\\[^\r\n'"]+        # Windows: C:\...
+      | /(?:[^\s'"]+/)*[^\s'"]+   # Unix: /usr/bin/..., /snap/...
+    )
+    ['"]?
+    """,
+            re.VERBOSE,
         )
 
         try:
@@ -134,9 +153,9 @@ class InstallEngine:
                         continue
 
                     # Ищем путь установки
+                    # Deployed to 'C:\\ProgramData\\chocolatey\\lib\\vlc'
                     m_path = path_regex.search(cleaned)
                     if m_path:
-                        # Очищаем от возможных кавычек или мусора в конце
                         found_path = m_path.group(1).strip().strip('"').strip("'")
                         self.last_install_path = found_path
 

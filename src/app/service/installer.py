@@ -60,6 +60,7 @@ def install(
             current = threading.current_thread()
             current.failed_packages = []
             current.already_installed = []
+            current.install_path = ""  # Инициализация
 
             pkgs = list(packages) if packages else []
             if not pkgs:
@@ -74,6 +75,9 @@ def install(
                 cancel_event=cancel_event,
             )
             choco_thread.join()
+
+            # Забираем путь из дочернего потока
+            current.install_path = getattr(choco_thread, "install_path", "")
 
             failed = getattr(choco_thread, "failed_packages", [])
             already = getattr(choco_thread, "already_installed", [])
@@ -99,6 +103,10 @@ def install(
             winget_thread.join()
             current.failed_packages = getattr(winget_thread, "failed_packages", [])
 
+            # Если winget смог установить, пытаемся взять путь оттуда
+            if getattr(winget_thread, "install_path", ""):
+                current.install_path = winget_thread.install_path
+
         thread = threading.Thread(target=chain_worker, daemon=True, name="ChainWorker")
         thread.start()
         return thread
@@ -111,6 +119,7 @@ def install(
             current = threading.current_thread()
             current.failed_packages = []
             current.already_installed = []
+            current.install_path = ""
 
             pkgs = list(packages) if packages else []
             if not pkgs:
@@ -207,6 +216,7 @@ def install(
     dummy = threading.Thread(target=lambda: None, daemon=True)
     dummy.failed_packages = packages or []
     dummy.already_installed = []
+    dummy.install_path = ""
     dummy.start()
     return dummy
 

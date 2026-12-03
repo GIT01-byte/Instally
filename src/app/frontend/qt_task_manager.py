@@ -78,7 +78,6 @@ class QtTaskManager(QObject):
         return task.id
 
     def _on_cancel_requested(self, task_id: str) -> None:
-        # Ищем задачу в текущей или в очереди, чтобы взять её имя
         app_name = "Задача"
         if self._current_task and self._current_task.id == task_id:
             app_name = self._current_task.app_name
@@ -88,7 +87,6 @@ class QtTaskManager(QObject):
             )
             return
 
-        # Если задача ещё в очереди — помечаем и отменяем
         for task in list(self._queue.queue):
             if task.id == task_id:
                 app_name = task.app_name
@@ -108,7 +106,9 @@ class QtTaskManager(QObject):
             self._current_task = task
 
             if task.cancel_event.is_set():
-                self.task_queue.update_task(task.id, "⏹ Отменено", hide_cancel=True)
+                self.task_queue.update_task(
+                    task.id, f"⏹ {task.app_name} — Отменено", hide_cancel=True
+                )
                 self._current_task = None
                 self._queue.task_done()
                 continue
@@ -161,6 +161,9 @@ class QtTaskManager(QObject):
                 failed = getattr(thread, "failed_packages", [])
                 already = getattr(thread, "already_installed", [])
 
+                # Забираем путь установки из потока
+                install_path = getattr(thread, "install_path", "")
+
                 if task.cancel_event.is_set():
                     self.task_queue.update_task(
                         task.id, f"⏹ {task.app_name} — Отменено", hide_cancel=True
@@ -175,12 +178,16 @@ class QtTaskManager(QObject):
                     self.task_queue.update_task(
                         task.id,
                         f"⚠️ {task.app_name} — Уже установлено",
+                        path=install_path,
                         hide_cancel=True,
                     )
                     self.task_finished.emit(task.id, "⚠️", "Уже установлено")
                 else:
                     self.task_queue.update_task(
-                        task.id, f"✅ {task.app_name} — Готово", hide_cancel=True
+                        task.id,
+                        f"✅ {task.app_name} — Готово",
+                        path=install_path,
+                        hide_cancel=True,
                     )
                     self.task_finished.emit(task.id, "✅", "Готово")
 

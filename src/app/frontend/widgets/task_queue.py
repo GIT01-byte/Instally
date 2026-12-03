@@ -22,6 +22,7 @@ from frontend.styles import (
     SUCCESS,
     WARNING,
     FG_TEXT,
+    FG_MUTED,
     CANCEL_BTN_WIDTH,
     CANCEL_BTN_HEIGHT,
     TASK_ITEM_HEIGHT,
@@ -29,7 +30,7 @@ from frontend.styles import (
 
 
 class TaskItemWidget(QWidget):
-    """Одна задача в очереди: заголовок + кнопка «Отменить»."""
+    """Одна задача в очереди: заголовок + путь + кнопка «Отменить»."""
 
     cancel_clicked = pyqtSignal(str)
 
@@ -44,15 +45,23 @@ class TaskItemWidget(QWidget):
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(8)
 
+        # Основной статус
         self.label = QLabel(title)
         self.label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
-        self.label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-        )
         layout.addWidget(self.label)
 
+        # Путь установки (серый)
+        self.path_label = QLabel("")
+        self.path_label.setStyleSheet(f"color: {FG_MUTED}; font-size: 11px;")
+        self.path_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        # stretch=1 растягивает лейбл пути, прижимая кнопку отмены вправо
+        layout.addWidget(self.path_label, stretch=1)
+
+        # Кнопка отмены
         self.cancel_btn = QPushButton("✖ Отменить")
         self.cancel_btn.setFixedSize(CANCEL_BTN_WIDTH, CANCEL_BTN_HEIGHT)
         self.cancel_btn.setStyleSheet(
@@ -103,15 +112,25 @@ class TaskQueue(QWidget):
         self.list_widget.addItem(list_item)
         self.list_widget.setItemWidget(list_item, item_widget)
 
-    def update_task(self, task_id: str, title: str, hide_cancel: bool = False) -> None:
-        """Обновить текст задачи, цвет статуса и (опционально) скрыть отмену."""
+    def update_task(
+        self, task_id: str, title: str, path: str = "", hide_cancel: bool = False
+    ) -> None:
+        """Обновить текст задачи, цвет, путь и (опционально) скрыть отмену."""
         for idx in range(self.list_widget.count()):
             item = self.list_widget.item(idx)
             widget = self.list_widget.itemWidget(item)
             if isinstance(widget, TaskItemWidget) and widget.task_id == task_id:
                 widget.label.setText(title)
 
-                # Цветовая индикация
+                # Обновляем отображение пути
+                if path:
+                    # Если путь слишком длинный, обрезаем его
+                    display_path = path if len(path) < 40 else path[:37] + "..."
+                    widget.path_label.setText(f"в {display_path}")
+                else:
+                    widget.path_label.setText("")
+
+                # Обновляем цвет статуса
                 if title.startswith(("❌", "⏹")):
                     widget.set_status_color(DANGER)
                 elif title.startswith("✅"):
