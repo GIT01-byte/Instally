@@ -8,11 +8,15 @@ import threading
 from typing import Callable, List, Optional, Tuple, Union
 
 from utils.logging import logger
-from .baseEngine import InstallEngine, RC_ALREADY_INSTALLED, RC_CANCELLED
+from .baseEngine import (
+    InstallEngine,
+    RC_ALREADY_INSTALLED,
+    RC_CANCELLED,
+    RC_TIMEOUT,
+)
 
 
 def _find_snap() -> Optional[str]:
-    """Найти snap в PATH или по стандартному пути."""
     snap = shutil.which("snap")
     if snap:
         return snap
@@ -30,21 +34,6 @@ def snap_install(
     thread_name: str = "SnapWorker",
     cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
-    """Установить пакеты через snap в фоновом потоке.
-
-    Args:
-        action: "install" (другие действия snap не поддерживаются).
-        on_log: колбэк для лога.
-        on_progress: колбэк прогресса (0–100).
-        packages: список пакетов (str или (name, is_classic)).
-        snap_args: дополнительные аргументы snap.
-        thread_name: имя потока.
-        cancel_event: событие отмены.
-
-    Returns:
-        Поток с атрибутами failed_packages и already_installed.
-    """
-    # Нормализация: str -> (str, False)
     normalized: list[tuple[str, bool]] = []
     if packages:
         for p in packages:
@@ -52,7 +41,6 @@ def snap_install(
 
     args_list = list(snap_args) if snap_args else []
 
-    # Паттерны для определения "уже установлено"
     already_pats = [
         r"already installed",
         r"is already installed",
@@ -71,6 +59,8 @@ def snap_install(
         current = threading.current_thread()
         current.failed_packages = []
         current.already_installed = []
+        current.install_path = ""
+        current.timed_out = False
 
         if total == 0:
             if on_log:
@@ -108,7 +98,6 @@ def snap_install(
                 package_label=pkg_name,
                 package_index=i,
                 package_total=total,
-                # snap не выдаёт проценты — прогресс по пакетам
                 progress_regex=r"(\d+)\s*%",
                 error_patterns=error_pats,
                 already_installed_patterns=already_pats,
@@ -116,6 +105,9 @@ def snap_install(
                 on_log=on_log,
                 on_progress=on_progress,
             )
+
+            if getattr(engine, "last_install_path", ""):
+                current.install_path = engine.last_install_path
 
             if rc == 0:
                 success_count += 1
@@ -125,6 +117,13 @@ def snap_install(
             elif rc == RC_CANCELLED:
                 if on_log:
                     on_log(f"[Snap] Установка {pkg_name} отменена.")
+                break
+            elif rc == RC_TIMEOUT:
+                fail_count += 1
+                current.failed_packages.append(pkg_name)
+                current.timed_out = True
+                if on_log:
+                    on_log(f"[Snap] Таймаут установки {pkg_name}.")
                 break
             else:
                 fail_count += 1

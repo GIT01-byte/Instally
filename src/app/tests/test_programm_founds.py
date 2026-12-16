@@ -1,13 +1,14 @@
-"""Тест наличия пакетов в репозиториях (Choco/Winget для Windows, Apt/Snap для Linux)."""
+"""Тест наличия пакетов в репозиториях (Choco/Winget для Windows, Apt/Snap/Dnf для Linux)."""
+
+from __future__ import annotations
 
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple, Union
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
-# Корень src в sys.path для импорта app.data.catalog
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from data.catalog import CATALOG
 
@@ -40,7 +41,7 @@ def _check_choco(pkg: str) -> bool:
             [choco, "search", "--exact", "--limit-output", pkg],
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=12,
             creationflags=0x08000000 if sys.platform == "win32" else 0,
         )
         return bool(result.stdout.strip())
@@ -53,7 +54,8 @@ def _check_winget(pkg: str) -> bool:
         "winget",
         [
             os.path.join(
-                os.environ.get("LOCALAPPDATA", ""), r"Microsoft\WindowsApps\winget.exe"
+                os.environ.get("LOCALAPPDATA", ""),
+                r"Microsoft\WindowsApps\winget.exe",
             )
         ],
     )
@@ -64,7 +66,7 @@ def _check_winget(pkg: str) -> bool:
             [winget, "show", "--id", pkg, "--exact", "--accept-source-agreements"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=15,
             creationflags=0x08000000 if sys.platform == "win32" else 0,
         )
         out = (result.stdout + result.stderr).lower()
@@ -80,7 +82,25 @@ def _check_apt(pkg: str) -> bool:
         return False
     try:
         result = subprocess.run(
-            ["apt-cache", "show", pkg], capture_output=True, text=True, timeout=10
+            ["apt-cache", "show", pkg],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return result.returncode == 0 and bool(result.stdout.strip())
+    except Exception:
+        return False
+
+
+def _check_dnf(pkg: str) -> bool:
+    if not shutil.which("dnf"):
+        return False
+    try:
+        result = subprocess.run(
+            ["dnf", "info", pkg],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         return result.returncode == 0 and bool(result.stdout.strip())
     except Exception:
@@ -92,26 +112,43 @@ def _check_snap(pkg: str) -> bool:
         return False
     try:
         result = subprocess.run(
-            ["snap", "info", pkg], capture_output=True, text=True, timeout=15
+            ["snap", "info", pkg],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         return result.returncode == 0
     except Exception:
         return False
 
 
-def run_tests() -> Dict[str, Union[int, List[str]]]:
-    """
-    Запускает тесты и возвращает структурированный результат.
-    API Контракт:
-    {
-        "total": int,
-        "ok": int,
-        "warnings": int,
-        "errors": int,
-        "ok_list": List[str],
-        "warn_list": List[str],
-        "error_list": List[str]
-    }
+def _is_available_for_os(item: dict, os_type: str) -> bool:
+    """Есть ли у программы способ установки для текущей ОС."""
+    download_url = str(item.get("download_url", "") or "").strip()
+    if download_url:
+        return True
+    if os_type == "windows":
+        return bool(
+            str(item.get("choco", "") or "").strip()
+            or str(item.get("winget", "") or "").strip()
+        )
+    if os_type == "linux":
+        return bool(
+            str(item.get("apt", "") or "").strip()
+            or str(item.get("dnf", "") or "").strip()
+            or str(item.get("snap", "") or "").strip()
+        )
+    return False
+
+
+def run_tests(
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    item_cb: Optional[Callable[[str, str, str], None]] = None,
+) -> Dict[str, Union[int, List[str]]]:
+    """Проверяет пакеты.
+
+    progress_cb(current, total, name) — вызывается перед проверкой каждого пакета.
+    item_cb(name, status, detail) — status: 'ok' | 'warning' | 'error'.
     """
     os_type = get_os()
     if os_type == "windows":
@@ -130,32 +167,55 @@ def run_tests() -> Dict[str, Union[int, List[str]]]:
             "error_list": [],
         }
 
-    missing = []
-    warnings = []
-    ok_list = []
-    total = 0
+    # Отбираем только программы, доступные для текущей ОС
+    to_check: List[Tuple[dict, str, str, str]] = []
+    for item in CATALOG:
+        if not _is_available_for_os(item, os_type):
+            continue
+        pkg_main = str(item.get(main_key, "") or "").strip()
+        pkg_fallback = str(item.get(fallback_key, "") or "").strip()
+        download_url = str(item.get("download_url", "") or "").strip()
+        to_check.append((item, pkg_main, pkg_fallback, download_url))
+
+    total = len(to_check)
+    missing: List[str] = []
+    warnings: List[str] = []
+    ok_list: List[str] = []
+
+    if progress_cb:
+        progress_cb(0, total, "Подготовка…")
 
     print("\n--- НАЧАЛО ПРОВЕРКИ ПАКЕТОВ ---")
-    for item in CATALOG:
+    for idx, (item, pkg_main, pkg_fallback, download_url) in enumerate(
+        to_check, start=1
+    ):
         name = item["name"]
-        pkg_main = item.get(main_key, "").strip()
-        pkg_fallback = item.get(fallback_key, "").strip()
         is_classic = item.get("snap_classic", False)
 
-        if not pkg_main and not pkg_fallback:
-            continue
+        if progress_cb:
+            progress_cb(idx, total, name)
 
-        total += 1
         print(f"Проверка: {name}...", end=" ", flush=True)
 
-        main_ok = False
+        # Программы с прямой загрузкой ZIP/EXE доступны сразу
+        if not pkg_main and not pkg_fallback and download_url:
+            print("✅ OK (прямая загрузка)")
+            ok_list.append(name)
+            if item_cb:
+                item_cb(name, "ok", "прямая загрузка")
+            continue
+
         if pkg_main:
             main_ok = (
-                _check_choco(pkg_main) if os_type == "windows" else _check_apt(pkg_main)
+                _check_choco(pkg_main)
+                if os_type == "windows"
+                else _check_apt(pkg_main) or _check_dnf(pkg_main)
             )
             if main_ok:
                 print(f"✅ OK ({pkg_main})")
                 ok_list.append(name)
+                if item_cb:
+                    item_cb(name, "ok", pkg_main)
                 continue
 
         if pkg_fallback:
@@ -172,15 +232,19 @@ def run_tests() -> Dict[str, Union[int, List[str]]]:
                     f"⚠️ Найден только в {fallback_name} ({pkg_fallback}){classic_info}"
                 )
                 warnings.append(name)
+                if item_cb:
+                    item_cb(name, "warning", pkg_fallback)
                 continue
 
-        if not pkg_main:
+        if not pkg_main and not pkg_fallback:
             print(f"❌ НЕ НАЙДЕН (нет кода для {os_type})")
         else:
             print(f"❌ НЕ НАЙДЕН (проверено: {pkg_main}, {pkg_fallback})")
         missing.append(name)
+        if item_cb:
+            item_cb(name, "error", pkg_main or pkg_fallback or "—")
 
-    print("=" * 50)
+    print("\n" + "=" * 50)
     print(f"Всего проверено: {total}")
     print(f"Найдено в основном репозитории: {len(ok_list)}")
     print(f"Найдено только в fallback: {len(warnings)}")
@@ -198,7 +262,6 @@ def run_tests() -> Dict[str, Union[int, List[str]]]:
     }
 
 
-# Оставляем для обратной совместимости с CLI
 def test_packages_exist() -> bool:
     result = run_tests()
     return result["errors"] == 0

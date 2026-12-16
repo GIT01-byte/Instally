@@ -11,7 +11,6 @@ from utils.logging import logger
 
 
 def _detect_engine() -> str:
-    """Определить пакетный менеджер по ОС."""
     system = platform.system().lower()
     if system == "windows":
         return "choco"
@@ -48,7 +47,6 @@ def install(
     snap_mapping: Optional[dict] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
-    """Запустить установку пакетов через подходящий движок (в фоновом потоке)."""
     engine = _detect_engine()
     logger.info("[Installer] Выбран движок: {}", engine)
 
@@ -60,7 +58,8 @@ def install(
             current = threading.current_thread()
             current.failed_packages = []
             current.already_installed = []
-            current.install_path = ""  # Инициализация
+            current.install_path = ""
+            current.timed_out = False
 
             pkgs = list(packages) if packages else []
             if not pkgs:
@@ -76,12 +75,12 @@ def install(
             )
             choco_thread.join()
 
-            # Забираем путь из дочернего потока
             current.install_path = getattr(choco_thread, "install_path", "")
 
             failed = getattr(choco_thread, "failed_packages", [])
             already = getattr(choco_thread, "already_installed", [])
             current.already_installed = already
+            current.timed_out = getattr(choco_thread, "timed_out", False)
 
             if not failed or (cancel_event and cancel_event.is_set()):
                 return
@@ -101,9 +100,9 @@ def install(
                 cancel_event=cancel_event,
             )
             winget_thread.join()
-            current.failed_packages = getattr(winget_thread, "failed_packages", [])
 
-            # Если winget смог установить, пытаемся взять путь оттуда
+            current.failed_packages = getattr(winget_thread, "failed_packages", [])
+            current.timed_out = getattr(winget_thread, "timed_out", False)
             if getattr(winget_thread, "install_path", ""):
                 current.install_path = winget_thread.install_path
 
@@ -120,6 +119,7 @@ def install(
             current.failed_packages = []
             current.already_installed = []
             current.install_path = ""
+            current.timed_out = False
 
             pkgs = list(packages) if packages else []
             if not pkgs:
@@ -138,6 +138,7 @@ def install(
             failed = getattr(apt_thread, "failed_packages", [])
             already = getattr(apt_thread, "already_installed", [])
             current.already_installed = already
+            current.timed_out = getattr(apt_thread, "timed_out", False)
 
             if not failed or (cancel_event and cancel_event.is_set()):
                 return
@@ -169,7 +170,11 @@ def install(
                 cancel_event=cancel_event,
             )
             snap_thread.join()
+
             current.failed_packages = getattr(snap_thread, "failed_packages", [])
+            current.timed_out = getattr(snap_thread, "timed_out", False)
+            if getattr(snap_thread, "install_path", ""):
+                current.install_path = snap_thread.install_path
 
         thread = threading.Thread(
             target=apt_chain_worker, daemon=True, name="AptSnapWorker"
@@ -210,19 +215,18 @@ def install(
             cancel_event=cancel_event,
         )
 
-    # ОС не поддерживается
     if on_log:
         on_log("ОС не поддерживается")
     dummy = threading.Thread(target=lambda: None, daemon=True)
     dummy.failed_packages = packages or []
     dummy.already_installed = []
     dummy.install_path = ""
+    dummy.timed_out = False
     dummy.start()
     return dummy
 
 
 def clear_cache() -> None:
-    """Очистить кэш текущего пакетного менеджера."""
     engine = _detect_engine()
     if engine == "choco":
         from engines.chocoEngine import clear_choco_cache

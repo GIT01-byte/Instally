@@ -8,7 +8,12 @@ import threading
 from typing import Callable, List, Optional
 
 from utils.logging import logger
-from .baseEngine import InstallEngine, RC_ALREADY_INSTALLED, RC_CANCELLED
+from .baseEngine import (
+    InstallEngine,
+    RC_ALREADY_INSTALLED,
+    RC_CANCELLED,
+    RC_TIMEOUT,
+)
 
 
 def _find_winget() -> Optional[str]:
@@ -33,20 +38,7 @@ def winget_install(
     thread_name: str = "WingetWorker",
     cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
-    """Установить пакеты через winget в фоновом потоке.
-
-    Args:
-        action: "install" (или другая команда winget).
-        on_log: колбэк для лога.
-        on_progress: колбэк прогресса (0–100).
-        packages: список ID пакетов.
-        winget_args: дополнительные аргументы winget.
-        thread_name: имя потока.
-        cancel_event: событие отмены.
-
-    Returns:
-        Поток с атрибутами failed_packages и already_installed.
-    """
+    """Установить пакеты через winget в фоновом потоке."""
     packages_list = list(packages) if packages else []
     default_args = [
         "--silent",
@@ -75,6 +67,8 @@ def winget_install(
         current = threading.current_thread()
         current.failed_packages = []
         current.already_installed = []
+        current.install_path = ""
+        current.timed_out = False
 
         if total == 0:
             if on_log:
@@ -117,6 +111,9 @@ def winget_install(
                 on_progress=on_progress,
             )
 
+            if getattr(engine, "last_install_path", ""):
+                current.install_path = engine.last_install_path
+
             if rc in (0, 3010):
                 success_count += 1
             elif rc == RC_ALREADY_INSTALLED:
@@ -125,6 +122,13 @@ def winget_install(
             elif rc == RC_CANCELLED:
                 if on_log:
                     on_log(f"[Winget] Установка {package} отменена.")
+                break
+            elif rc == RC_TIMEOUT:
+                fail_count += 1
+                current.failed_packages.append(package)
+                current.timed_out = True
+                if on_log:
+                    on_log(f"[Winget] Таймаут установки {package}.")
                 break
             else:
                 fail_count += 1

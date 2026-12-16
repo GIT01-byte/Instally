@@ -5,7 +5,12 @@ import shutil
 from pathlib import Path
 
 from utils.logging import logger
-from .baseEngine import InstallEngine
+from .baseEngine import (
+    InstallEngine,
+    RC_ALREADY_INSTALLED,
+    RC_CANCELLED,
+    RC_TIMEOUT,
+)
 
 _CHOCO_EXE_CACHE: Optional[str] = None
 
@@ -84,7 +89,8 @@ def choco_install(
         current = threading.current_thread()
         current.failed_packages = []
         current.already_installed = []
-        current.install_path = ""  # Инициализация пути
+        current.install_path = ""
+        current.timed_out = False
 
         if total == 0:
             if on_log:
@@ -123,15 +129,25 @@ def choco_install(
                 on_progress=on_progress,
             )
 
-            # Забираем найденный путь
             if getattr(engine, "last_install_path", ""):
                 current.install_path = engine.last_install_path
 
             if rc in (0, 3010):
                 success_count += 1
-            elif rc == -2:
+            elif rc == RC_ALREADY_INSTALLED:
                 already_count += 1
                 current.already_installed.append(package)
+            elif rc == RC_CANCELLED:
+                if on_log:
+                    on_log(f"[Choco] Установка {package} отменена.")
+                break
+            elif rc == RC_TIMEOUT:
+                fail_count += 1
+                current.failed_packages.append(package)
+                current.timed_out = True
+                if on_log:
+                    on_log(f"[Choco] Таймаут установки {package}.")
+                break
             else:
                 fail_count += 1
                 current.failed_packages.append(package)

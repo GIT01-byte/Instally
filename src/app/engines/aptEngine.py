@@ -1,4 +1,5 @@
 """AptEngine — установка пакетов через apt-get (Debian/Ubuntu)."""
+
 from __future__ import annotations
 
 import os
@@ -6,7 +7,12 @@ import threading
 from typing import Callable, List, Optional
 
 from utils.logging import logger
-from .baseEngine import InstallEngine, RC_ALREADY_INSTALLED, RC_CANCELLED
+from .baseEngine import (
+    InstallEngine,
+    RC_ALREADY_INSTALLED,
+    RC_CANCELLED,
+    RC_TIMEOUT,
+)
 
 APT_EXE = "/usr/bin/apt-get"
 
@@ -20,30 +26,20 @@ def apt_install(
     thread_name: str = "AptWorker",
     cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
-    """Установить/обновить пакеты через apt-get в фоновом потоке.
-
-    Args:
-        action: "install" или другая команда apt-get.
-        on_log: колбэк для лога (сообщение в UI).
-        on_progress: колбэк прогресса (0–100).
-        packages: список пакетов.
-        apt_args: дополнительные apt-опции.
-        thread_name: имя потока.
-        cancel_event: событие отмены задачи.
-
-    Returns:
-        Запущенный поток с атрибутами failed_packages и already_installed.
-    """
     packages_list = list(packages) if packages else []
     apt_args_list = list(apt_args) if apt_args else []
 
     if "-y" not in apt_args_list and "--yes" not in apt_args_list:
         apt_args_list.append("-y")
     if "-o" not in apt_args_list:
-        apt_args_list.extend([
-            "-o", "Dpkg::Options::=--force-confnew",
-            "-o", "Dpkg::Options::=--force-confdef",
-        ])
+        apt_args_list.extend(
+            [
+                "-o",
+                "Dpkg::Options::=--force-confnew",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+            ]
+        )
 
     env = os.environ.copy()
     env["DEBIAN_FRONTEND"] = "noninteractive"
@@ -63,6 +59,8 @@ def apt_install(
         current = threading.current_thread()
         current.failed_packages = []
         current.already_installed = []
+        current.install_path = ""
+        current.timed_out = False
 
         if total == 0:
             if on_log:
@@ -72,7 +70,6 @@ def apt_install(
         if on_progress:
             on_progress(0)
 
-        # apt-get update
         rc_update = engine.run_process(
             cmd=[APT_EXE, "update"],
             package_label="update",
@@ -110,6 +107,9 @@ def apt_install(
                 on_progress=on_progress,
             )
 
+            if getattr(engine, "last_install_path", ""):
+                current.install_path = engine.last_install_path
+
             if rc == 0:
                 success_count += 1
             elif rc == RC_ALREADY_INSTALLED:
@@ -118,6 +118,13 @@ def apt_install(
             elif rc == RC_CANCELLED:
                 if on_log:
                     on_log(f"[Apt] Установка {pkg} отменена.")
+                break
+            elif rc == RC_TIMEOUT:
+                fail_count += 1
+                current.failed_packages.append(pkg)
+                current.timed_out = True
+                if on_log:
+                    on_log(f"[Apt] Таймаут установки {pkg}.")
                 break
             else:
                 fail_count += 1

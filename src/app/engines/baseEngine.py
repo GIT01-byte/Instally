@@ -12,6 +12,7 @@ from utils.logging import logger
 
 RC_CANCELLED = -1
 RC_ALREADY_INSTALLED = -2
+RC_TIMEOUT = -3
 RC_CUSTOM_ERROR = -404
 
 
@@ -20,7 +21,7 @@ class InstallEngine:
 
     def __init__(self, timeout: int = 120) -> None:
         self.timeout = timeout
-        self.last_install_path = ""  # Сохраняем сюда найденный путь
+        self.last_install_path = ""
 
     def _get_console_encoding(self) -> str:
         try:
@@ -69,7 +70,7 @@ class InstallEngine:
         prefix = f"[{package_index}/{package_total}] {package_label}".strip()
         logger.info("Запуск ({}): {}", prefix, " ".join(cmd))
 
-        self.last_install_path = ""  # Сброс пути перед запуском
+        self.last_install_path = ""
         self._emit_log(f"{prefix}: Запуск...", on_log)
 
         # Регулярное выражение для поиска пути установки в логах установщиков
@@ -156,7 +157,7 @@ class InstallEngine:
                     # Deployed to 'C:\\ProgramData\\chocolatey\\lib\\vlc'
                     m_path = path_regex.search(cleaned)
                     if m_path:
-                        found_path = m_path.group(1).strip().strip('"').strip("'")
+                        found_path = m_path.group("path").strip().strip('"').strip("'")
                         self.last_install_path = found_path
 
                     if cmd and ("winget" in cmd[0].lower() or "snap" in cmd[0].lower()):
@@ -198,7 +199,7 @@ class InstallEngine:
                         logger.error("Таймаут ({}s). Убиваем {}.", self.timeout, prefix)
                         self._emit_log(f"{prefix}: ТАЙМАУТ...", on_log)
                         self._kill_process(process)
-                        return RC_CANCELLED
+                        return RC_TIMEOUT
 
             process.wait()
             rc = process.returncode

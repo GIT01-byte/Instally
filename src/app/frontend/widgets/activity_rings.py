@@ -1,4 +1,4 @@
-"""ActivityRings — визуализация трёх колец (OK/Warning/Error) на PyQt6."""
+"""ActivityRings — кольцевая диаграмма результатов теста (QPainter)."""
 
 from __future__ import annotations
 
@@ -8,90 +8,97 @@ from PyQt6.QtWidgets import QWidget
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont
 from PyQt6.QtCore import QRectF, Qt
 
-from frontend.styles import (
-    BG_PANEL,
-    SUCCESS,
-    WARNING,
-    DANGER,
-    FG_MUTED,
-    FG_TITLE,
+from frontend.theme import (
+    BORDER_SUBTLE,
+    STATUS_SUCCESS,
+    STATUS_WARNING,
+    STATUS_ERROR,
+    TEXT_SECONDARY,
+    TEXT_PRIMARY,
 )
 
 
 class ActivityRings(QWidget):
-    """Три кольца: зелёное (OK), жёлтое (warning), красное (error)."""
-
     def __init__(
         self,
         parent: Optional[QWidget] = None,
-        width: int = 300,
-        height: int = 300,
-        bg: str = BG_PANEL,
+        width: int = 240,
+        height: int = 240,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("ActivityRings")
         self.setFixedSize(width, height)
+        self.setStyleSheet("background: transparent;")
+        self.setAutoFillBackground(False)
 
         self.center_x = width / 2
         self.center_y = height / 2
-        self.ring_thickness = 18
+        self.ring_thickness = 14
         self.gap = 4
 
-        self.r1 = min(width, height) / 2 - 15
+        self.r1 = min(width, height) / 2 - 14
         self.r2 = self.r1 - self.ring_thickness - self.gap
         self.r3 = self.r2 - self.ring_thickness - self.gap
 
         self._ok = 0
         self._warn = 0
         self._err = 0
-        self._bg = bg
+        self._label = "Проверка"
 
-    def draw(self, ok_count: int, warn_count: int, error_count: int) -> None:
-        """Обновить показатели и перерисовать кольца."""
+    def draw(
+        self,
+        ok_count: int,
+        warn_count: int,
+        error_count: int,
+        label: str = "Проверка",
+    ) -> None:
         self._ok = int(ok_count)
         self._warn = int(warn_count)
         self._err = int(error_count)
+        self._label = label
         self.update()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Фон
-        painter.fillRect(self.rect(), QColor(self._bg))
-
-        # Фоновые кольца
+        # Фоновые треки
         for r in (self.r1, self.r2, self.r3):
-            self._draw_ring(painter, r, 360, QColor("#333544"))
+            self._draw_ring(painter, r, 360, QColor(BORDER_SUBTLE))
 
-        total = max(self._ok + self._warn + self._err, 1)
+        total_real = self._ok + self._warn + self._err
+        total = max(total_real, 1)
 
-        # Активные кольца (внутри → наружу)
         if self._ok > 0:
-            self._draw_ring(painter, self.r3, -360 * self._ok / total, QColor(SUCCESS))
+            self._draw_ring(
+                painter, self.r3, -360 * self._ok / total, QColor(STATUS_SUCCESS)
+            )
         if self._warn > 0:
             self._draw_ring(
-                painter, self.r2, -360 * self._warn / total, QColor(WARNING)
+                painter, self.r2, -360 * self._warn / total, QColor(STATUS_WARNING)
             )
         if self._err > 0:
-            self._draw_ring(painter, self.r1, -360 * self._err / total, QColor(DANGER))
+            self._draw_ring(
+                painter, self.r1, -360 * self._err / total, QColor(STATUS_ERROR)
+            )
 
-        # Текст по центру
-        painter.setPen(QColor(FG_MUTED))
-        painter.setFont(QFont("Segoe UI", 12))
+        painter.setPen(QColor(TEXT_SECONDARY))
+        painter.setFont(QFont("Segoe UI", 11))
         painter.drawText(
-            QRectF(self.center_x - 60, self.center_y - 20, 120, 24),
+            QRectF(self.center_x - 70, self.center_y - 20, 140, 22),
             Qt.AlignmentFlag.AlignCenter,
-            "Тест",
+            self._label,
         )
-        painter.setPen(QColor(FG_TITLE))
-        font = QFont("Segoe UI", 16)
+        painter.setPen(QColor(TEXT_PRIMARY))
+        font = QFont("Segoe UI", 15)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.drawText(
-            QRectF(self.center_x - 60, self.center_y + 4, 120, 30),
+            QRectF(self.center_x - 70, self.center_y + 4, 140, 28),
             Qt.AlignmentFlag.AlignCenter,
-            f"{total} шт.",
+            f"{total_real} шт.",
         )
+        painter.end()
 
     def _draw_ring(
         self, painter: QPainter, radius: float, extent: float, color: QColor

@@ -127,6 +127,17 @@ PROGRAMS_CATALOG = [
     },
     {
         "category": "Сисадмину",
+        "name": "Wireshark",
+        "desc": "Анализатор сетевого трафика",
+        "choco": "wireshark",
+        "apt": "wireshark",
+        "dnf": "wireshark",
+        "snap": "wireshark",
+        "winget": "WiresharkFoundation.Wireshark",
+        "snap_classic": True,
+    },
+    {
+        "category": "Сисадмину",
         "name": "PuTTY",
         "desc": "Классический SSH/Telnet-клиент",
         "choco": "putty",

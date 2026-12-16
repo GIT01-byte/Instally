@@ -7,7 +7,12 @@ import threading
 from typing import Callable, List, Optional
 
 from utils.logging import logger
-from .baseEngine import InstallEngine, RC_ALREADY_INSTALLED, RC_CANCELLED
+from .baseEngine import (
+    InstallEngine,
+    RC_ALREADY_INSTALLED,
+    RC_CANCELLED,
+    RC_TIMEOUT,
+)
 
 DNF_EXE = "/usr/bin/dnf"
 
@@ -21,20 +26,6 @@ def dnf_install(
     thread_name: str = "DnfWorker",
     cancel_event: Optional[threading.Event] = None,
 ) -> threading.Thread:
-    """Установить пакеты через dnf в фоновом потоке.
-
-    Args:
-        action: "install" (или другая команда dnf).
-        on_log: колбэк для лога.
-        on_progress: колбэк прогресса (0–100).
-        packages: список пакетов.
-        dnf_args: дополнительные аргументы dnf.
-        thread_name: имя потока.
-        cancel_event: событие отмены.
-
-    Returns:
-        Поток с атрибутами failed_packages и already_installed.
-    """
     packages_list = list(packages) if packages else []
     dnf_args_list = list(dnf_args) if dnf_args else []
     if "-y" not in dnf_args_list:
@@ -63,6 +54,8 @@ def dnf_install(
         current = threading.current_thread()
         current.failed_packages = []
         current.already_installed = []
+        current.install_path = ""
+        current.timed_out = False
 
         if total == 0:
             if on_log:
@@ -98,6 +91,9 @@ def dnf_install(
                 on_progress=on_progress,
             )
 
+            if getattr(engine, "last_install_path", ""):
+                current.install_path = engine.last_install_path
+
             if rc in (0, 3010):
                 success_count += 1
             elif rc == RC_ALREADY_INSTALLED:
@@ -106,6 +102,13 @@ def dnf_install(
             elif rc == RC_CANCELLED:
                 if on_log:
                     on_log(f"[Dnf] Установка {package} отменена.")
+                break
+            elif rc == RC_TIMEOUT:
+                fail_count += 1
+                current.failed_packages.append(package)
+                current.timed_out = True
+                if on_log:
+                    on_log(f"[Dnf] Таймаут установки {package}.")
                 break
             else:
                 fail_count += 1
