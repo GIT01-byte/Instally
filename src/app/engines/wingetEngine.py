@@ -60,7 +60,7 @@ def winget_install(
         r"failed",
     ]
 
-    engine = InstallEngine(timeout=15)
+    engine = InstallEngine(timeout=30, startup_timeout=90)
 
     def worker() -> None:
         total = len(packages_list)

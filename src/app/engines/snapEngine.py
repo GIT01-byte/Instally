@@ -52,7 +52,7 @@ def snap_install(
         r"not found",
     ]
 
-    engine = InstallEngine(timeout=15)
+    engine = InstallEngine(timeout=30, startup_timeout=90)
 
     def worker() -> None:
         total = len(normalized)

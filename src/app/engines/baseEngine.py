@@ -17,10 +17,18 @@ RC_CUSTOM_ERROR = -404
 
 
 class InstallEngine:
-    """Базовый класс для всех пакетных менеджеров."""
+    """Базовый класс для всех пакетных менеджеров.
 
-    def __init__(self, timeout: int = 120) -> None:
+    Таймаут разделён на две фазы:
+      * startup_timeout — сколько ждать ПЕРВУЮ строку вывода от процесса.
+        Пока процесс молчит и не сказал ни слова, действует этот (щедрый) лимит.
+      * timeout — inactivity-таймаут ПОСЛЕ того как вывод пошёл.
+        Сбрасывается на каждой строке; если процесс замолчал дольше — убиваем.
+    """
+
+    def __init__(self, timeout: int = 120, startup_timeout: int = 60) -> None:
         self.timeout = timeout
+        self.startup_timeout = startup_timeout
         self.last_install_path = ""
 
     def _get_console_encoding(self) -> str:
@@ -135,7 +143,11 @@ class InstallEngine:
                 re.compile(p, re.I) for p in (already_installed_patterns or [])
             ]
 
-            last_activity = time.time()
+            # last_activity = None означает, что процесс ещё не выдал ни строки.
+            # В этом состоянии действует startup_timeout; как только пришла
+            # первая строка — переключаемся на inactivity-таймаут (self.timeout).
+            last_activity: float | None = None
+            process_started_at = time.time()
             has_custom_error = False
             is_already_installed = False
 
@@ -147,6 +159,8 @@ class InstallEngine:
 
                 try:
                     line = output_queue.get(timeout=1.0)
+
+                    # Любая полученная строка (в т.ч. прогресс-бар) — активность.
                     last_activity = time.time()
 
                     cleaned = line.replace("\r", "").strip()
@@ -195,11 +209,27 @@ class InstallEngine:
                     ):
                         break
 
-                    if time.time() - last_activity > self.timeout:
-                        logger.error("Таймаут ({}s). Убиваем {}.", self.timeout, prefix)
-                        self._emit_log(f"{prefix}: ТАЙМАУТ...", on_log)
-                        self._kill_process(process)
-                        return RC_TIMEOUT
+                    now = time.time()
+                    if last_activity is None:
+                        # Процесс ещё не сказал ни слова — ждём стартовый грейс.
+                        if now - process_started_at > self.startup_timeout:
+                            logger.error(
+                                "Стартовый таймаут ({}s). Убиваем {}.",
+                                self.startup_timeout,
+                                prefix,
+                            )
+                            self._emit_log(f"{prefix}: ТАЙМАУТ (нет вывода)...", on_log)
+                            self._kill_process(process)
+                            return RC_TIMEOUT
+                    else:
+                        # Вывод уже был — обычный inactivity-таймаут.
+                        if now - last_activity > self.timeout:
+                            logger.error(
+                                "Таймаут ({}s). Убиваем {}.", self.timeout, prefix
+                            )
+                            self._emit_log(f"{prefix}: ТАЙМАУТ...", on_log)
+                            self._kill_process(process)
+                            return RC_TIMEOUT
 
             process.wait()
             rc = process.returncode
