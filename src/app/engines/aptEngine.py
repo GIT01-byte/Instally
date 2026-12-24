@@ -52,7 +52,7 @@ def apt_install(
         r"0 upgraded, 0 newly installed",
     ]
 
-    engine = InstallEngine(timeout=120)
+    engine = InstallEngine(timeout=15)
 
     def worker() -> None:
         total = len(packages_list)
