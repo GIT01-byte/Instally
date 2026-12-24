@@ -47,7 +47,7 @@ def dnf_install(
         r"Failed:",
     ]
 
-    engine = InstallEngine(timeout=120)
+    engine = InstallEngine(timeout=15)
 
     def worker() -> None:
         total = len(packages_list)
