@@ -4,6 +4,8 @@
 и флаг необходимости установки через Snap с параметром --classic.
 """
 
+from __future__ import annotations
+
 TEST_CATALOG = [
     {
         "category": "ТЕСТЫ",

@@ -10,6 +10,8 @@ from typing import Callable, List, Optional
 from utils.logging import logger
 from .baseEngine import (
     InstallEngine,
+    DEFAULT_ENGINE_TIMEOUT,
+    DEFAULT_ENGINE_STARTUP_TIMEOUT,
     RC_ALREADY_INSTALLED,
     RC_CANCELLED,
     RC_TIMEOUT,
@@ -60,7 +62,10 @@ def winget_install(
         r"failed",
     ]
 
-    engine = InstallEngine(timeout=15)
+    engine = InstallEngine(
+        timeout=DEFAULT_ENGINE_TIMEOUT,
+        startup_timeout=DEFAULT_ENGINE_STARTUP_TIMEOUT,
+    )
 
     def worker() -> None:
         total = len(packages_list)

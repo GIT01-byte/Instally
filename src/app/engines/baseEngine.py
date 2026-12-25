@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Callable
 import os
 import sys
@@ -14,13 +16,30 @@ RC_CANCELLED = -1
 RC_ALREADY_INSTALLED = -2
 RC_TIMEOUT = -3
 RC_CUSTOM_ERROR = -404
+DEFAULT_TIMEOUT = 120
+DEFAULT_STARTUP_TIMEOUT = 60
+DEFAULT_ENGINE_TIMEOUT = 30
+DEFAULT_ENGINE_STARTUP_TIMEOUT = 90
+PROCESS_POLL_INTERVAL = 1.0
 
 
 class InstallEngine:
-    """Базовый класс для всех пакетных менеджеров."""
+    """Базовый класс для всех пакетных менеджеров.
 
-    def __init__(self, timeout: int = 120) -> None:
+    Таймаут разделён на две фазы:
+      * startup_timeout — сколько ждать ПЕРВУЮ строку вывода от процесса.
+        Пока процесс молчит и не сказал ни слова, действует этот (щедрый) лимит.
+      * timeout — inactivity-таймаут ПОСЛЕ того как вывод пошёл.
+        Сбрасывается на каждой строке; если процесс замолчал дольше — убиваем.
+    """
+
+    def __init__(
+        self,
+        timeout: int = DEFAULT_TIMEOUT,
+        startup_timeout: int = DEFAULT_STARTUP_TIMEOUT,
+    ) -> None:
         self.timeout = timeout
+        self.startup_timeout = startup_timeout
         self.last_install_path = ""
 
     def _get_console_encoding(self) -> str:
@@ -135,7 +154,11 @@ class InstallEngine:
                 re.compile(p, re.I) for p in (already_installed_patterns or [])
             ]
 
-            last_activity = time.time()
+            # last_activity = None означает, что процесс ещё не выдал ни строки.
+            # В этом состоянии действует startup_timeout; как только пришла
+            # первая строка — переключаемся на inactivity-таймаут (self.timeout).
+            last_activity: float | None = None
+            process_started_at = time.time()
             has_custom_error = False
             is_already_installed = False
 
@@ -146,7 +169,9 @@ class InstallEngine:
                     return RC_CANCELLED
 
                 try:
-                    line = output_queue.get(timeout=1.0)
+                    line = output_queue.get(timeout=PROCESS_POLL_INTERVAL)
+
+                    # Любая полученная строка (в т.ч. прогресс-бар) — активность.
                     last_activity = time.time()
 
                     cleaned = line.replace("\r", "").strip()
@@ -195,27 +220,43 @@ class InstallEngine:
                     ):
                         break
 
-                    if time.time() - last_activity > self.timeout:
-                        logger.error("Таймаут ({}s). Убиваем {}.", self.timeout, prefix)
-                        self._emit_log(f"{prefix}: ТАЙМАУТ...", on_log)
-                        self._kill_process(process)
-                        return RC_TIMEOUT
+                    now = time.time()
+                    if last_activity is None:
+                        # Процесс ещё не сказал ни слова — ждём стартовый грейс.
+                        if now - process_started_at > self.startup_timeout:
+                            logger.error(
+                                "Стартовый таймаут ({}s). Убиваем {}.",
+                                self.startup_timeout,
+                                prefix,
+                            )
+                            self._emit_log(f"{prefix}: ТАЙМАУТ (нет вывода)...", on_log)
+                            self._kill_process(process)
+                            return RC_TIMEOUT
+                    else:
+                        # Вывод уже был — обычный inactivity-таймаут.
+                        if now - last_activity > self.timeout:
+                            logger.error(
+                                "Таймаут ({}s). Убиваем {}.", self.timeout, prefix
+                            )
+                            self._emit_log(f"{prefix}: ТАЙМАУТ...", on_log)
+                            self._kill_process(process)
+                            return RC_TIMEOUT
 
             process.wait()
             rc = process.returncode
 
-            if has_custom_error and rc in (0, None):
+            if has_custom_error:
                 rc = RC_CUSTOM_ERROR
             elif is_already_installed and rc in (0, None):
                 rc = RC_ALREADY_INSTALLED
 
-            return rc if rc is not None else RC_CANCELLED
+            return rc if rc is not None else RC_CUSTOM_ERROR
 
         except Exception as e:
             logger.critical(
                 "Ошибка процесса {}: {}\n{}", prefix, e, traceback.format_exc()
             )
-            return RC_CANCELLED
+            return RC_CUSTOM_ERROR
 
     @staticmethod
     def _kill_process(process: subprocess.Popen) -> None:

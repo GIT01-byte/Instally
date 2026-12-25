@@ -5,12 +5,30 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from data.catalog import CATALOG
+
+_CACHE_TTL_SECONDS = 300
+_CHECK_CACHE: dict[tuple[Callable[[str], bool], str], tuple[float, bool]] = {}
+
+def clear_check_cache() -> None:
+    """Очистить кэш результатов поиска пакетов (удобно для тестов)."""
+    _CHECK_CACHE.clear()
+
+def _cached_check(checker: Callable[[str], bool], package: str) -> bool:
+    key = (checker, package)
+    cached = _CHECK_CACHE.get(key)
+    now = time.monotonic()
+    if cached and now - cached[0] < _CACHE_TTL_SECONDS:
+        return cached[1]
+    result = checker(package)
+    _CHECK_CACHE[key] = (now, result)
+    return result
 
 
 def get_os() -> str:
@@ -207,9 +225,9 @@ def run_tests(
 
         if pkg_main:
             main_ok = (
-                _check_choco(pkg_main)
+                _cached_check(_check_choco, pkg_main)
                 if os_type == "windows"
-                else _check_apt(pkg_main) or _check_dnf(pkg_main)
+                else _cached_check(_check_apt, pkg_main) or _cached_check(_check_dnf, pkg_main)
             )
             if main_ok:
                 print(f"✅ OK ({pkg_main})")
@@ -220,9 +238,9 @@ def run_tests(
 
         if pkg_fallback:
             fb_ok = (
-                _check_winget(pkg_fallback)
+                _cached_check(_check_winget, pkg_fallback)
                 if os_type == "windows"
-                else _check_snap(pkg_fallback)
+                else _cached_check(_check_snap, pkg_fallback)
             )
             if fb_ok:
                 classic_info = (

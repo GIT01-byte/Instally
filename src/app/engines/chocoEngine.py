@@ -1,3 +1,5 @@
+
+from __future__ import annotations
 from typing import Callable, List, Optional
 import os
 import subprocess
@@ -8,6 +10,8 @@ from pathlib import Path
 from utils.logging import logger
 from .baseEngine import (
     InstallEngine,
+    DEFAULT_ENGINE_TIMEOUT,
+    DEFAULT_ENGINE_STARTUP_TIMEOUT,
     RC_ALREADY_INSTALLED,
     RC_CANCELLED,
     RC_TIMEOUT,
@@ -17,6 +21,8 @@ _CHOCO_LOCK = threading.Lock()
 _CHOCO_EXE_CACHE: Optional[str] = None
 
 CHOCO_DEFAULT_PATH = r"C:\ProgramData\chocolatey\bin\choco.exe"
+CHOCO_VALIDATION_TIMEOUT = 10
+CHOCO_INSTALL_TIMEOUT = 180
 CREATE_NO_WINDOW = 0x08000000
 
 
@@ -30,7 +36,7 @@ def _is_valid_choco(exe: str) -> bool:
             [exe, "-v"],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=CHOCO_VALIDATION_TIMEOUT,
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
             check=False,
         )
@@ -126,7 +132,7 @@ def ensure_choco() -> Optional[str]:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=180,
+                timeout=CHOCO_INSTALL_TIMEOUT,
                 creationflags=CREATE_NO_WINDOW,
                 check=False,
             )
@@ -184,7 +190,10 @@ def choco_install(
         [] if "--force" in choco_args_list else [r"already installed"]
     )
 
-    engine = InstallEngine(timeout=15)
+    engine = InstallEngine(
+        timeout=DEFAULT_ENGINE_TIMEOUT,
+        startup_timeout=DEFAULT_ENGINE_STARTUP_TIMEOUT,
+    )
 
     def worker() -> None:
         total = len(packages_list)
@@ -224,6 +233,10 @@ def choco_install(
         already_count = 0
 
         for i, package in enumerate(packages_list, start=1):
+            if cancel_event and cancel_event.is_set():
+                if on_log:
+                    on_log(f"[Choco] Установка {package} отменена.")
+                break
             cmd = [choco_exe, action, package] + choco_args_list
             rc = engine.run_process(
                 cmd=cmd,

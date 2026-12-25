@@ -138,6 +138,7 @@ def install(
             failed = getattr(apt_thread, "failed_packages", [])
             already = getattr(apt_thread, "already_installed", [])
             current.already_installed = already
+            current.install_path = getattr(apt_thread, "install_path", "")
             current.timed_out = getattr(apt_thread, "timed_out", False)
 
             if not failed or (cancel_event and cancel_event.is_set()):

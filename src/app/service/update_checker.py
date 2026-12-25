@@ -120,8 +120,14 @@ def check_for_updates() -> Dict[str, Any]:
         else:
             result["error"] = f"GitHub API вернул ошибку {e.code}."
         return result
+    except TimeoutError as e:
+        result["error"] = f"Таймаут соединения с GitHub: {e}"
+        return result
     except urllib.error.URLError as e:
         result["error"] = f"Нет доступа к GitHub: {e.reason}"
+        return result
+    except OSError as e:
+        result["error"] = f"Ошибка соединения с GitHub: {e}"
         return result
     except Exception as e:
         result["error"] = f"Ошибка проверки обновлений: {e}"

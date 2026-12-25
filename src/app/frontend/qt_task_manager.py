@@ -16,6 +16,9 @@ from frontend.qt_adapter import UiAdapter
 from frontend.widgets.task_queue import TaskQueue
 
 
+from frontend.task_result import _classify_result
+
+
 class Task:
     def __init__(
         self,
@@ -176,46 +179,22 @@ class QtTaskManager(QObject):
                 install_path = getattr(thread, "install_path", "") if thread else ""
                 timed_out = getattr(thread, "timed_out", False) if thread else False
 
-                if task.cancel_event.is_set():
-                    self.task_queue.update_task(
-                        task.id,
-                        f"⏹ {task.app_name} — Отменено",
-                        path=install_path,
-                        hide_cancel=True,
-                    )
-                    self.task_finished.emit(task.id, "⏹", "Отменено")
-                elif timed_out:
-                    self.task_queue.update_task(
-                        task.id,
-                        f"❌ {task.app_name} — Таймаут",
-                        path=install_path,
-                        hide_cancel=True,
-                    )
-                    self.task_finished.emit(task.id, "❌", "Таймаут установки")
-                elif failed:
-                    self.task_queue.update_task(
-                        task.id,
-                        f"❌ {task.app_name} — Ошибка",
-                        path=install_path,
-                        hide_cancel=True,
-                    )
-                    self.task_finished.emit(task.id, "❌", "Ошибка установки")
-                elif already and not task.force:
-                    self.task_queue.update_task(
-                        task.id,
-                        f"⚠️ {task.app_name} — Уже установлено",
-                        path=install_path,
-                        hide_cancel=True,
-                    )
-                    self.task_finished.emit(task.id, "⚠️", "Уже установлено")
-                else:
-                    self.task_queue.update_task(
-                        task.id,
-                        f"✅ {task.app_name} — Готово",
-                        path=install_path,
-                        hide_cancel=True,
-                    )
-                    self.task_finished.emit(task.id, "✅", "Готово")
+                state, icon, message = _classify_result(
+                    task.cancel_event.is_set(), bool(timed_out), bool(failed),
+                    bool(already), task.force
+                )
+                status = {
+                    "cancelled": "Отменено",
+                    "timeout": "Таймаут",
+                    "failed": "Ошибка",
+                    "already_installed": "Уже установлено",
+                    "success": "Готово",
+                }[state]
+                self.task_queue.update_task(
+                    task.id, f"{icon} {task.app_name} — {status}",
+                    path=install_path, hide_cancel=True,
+                )
+                self.task_finished.emit(task.id, icon, message)
 
             except Exception as e:
                 self.adapter.set_log(f"[TaskManager] Ошибка: {e}")
