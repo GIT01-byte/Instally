@@ -1,17 +1,17 @@
 """Offline unit tests for installer orchestration."""
-from pathlib import Path
 import sys
+from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_ROOT))
 
-from service import installer
 from engines.baseEngine import (
     RC_ALREADY_INSTALLED,
     RC_CANCELLED,
     RC_CUSTOM_ERROR,
     RC_TIMEOUT,
 )
+from service import installer
 
 
 def test_return_codes_are_distinct():
