@@ -180,7 +180,10 @@ class InstallEngine:
                         try:
                             percent = int(m.group(1))
                             self._emit_log(f"{prefix}: {cleaned}", on_log)
-                            self._emit_progress(percent, on_progress)
+                            overall_percent = int(
+                                ((package_index - 1) + percent / 100) / max(package_total, 1) * 100
+                            )
+                            self._emit_progress(overall_percent, on_progress)
                             continue
                         except ValueError:
                             pass
@@ -215,7 +218,7 @@ class InstallEngine:
             logger.critical(
                 "Ошибка процесса {}: {}\n{}", prefix, e, traceback.format_exc()
             )
-            return RC_CANCELLED
+            return RC_CUSTOM_ERROR
 
     @staticmethod
     def _kill_process(process: subprocess.Popen) -> None:
