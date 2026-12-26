@@ -179,12 +179,19 @@ def choco_install(
         r"remote file either doesn't exist",
         r"\(404\)",
         r"The remote server returned an error",
+        r"Unable to connect to the remote server",
+        r"Could not resolve host",
+        r"Name or service not known",
+        r"checksum.*(does not match|mismatch)",
+        r"hash.*(does not match|mismatch)",
+        r"install failed",
+        r"error.*install",
     ]
     already_pats: List[str] = (
         [] if "--force" in choco_args_list else [r"already installed"]
     )
 
-    engine = InstallEngine(timeout=15)
+    engine = InstallEngine(timeout=120)
 
     def worker() -> None:
         total = len(packages_list)
