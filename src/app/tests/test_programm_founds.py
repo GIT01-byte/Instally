@@ -262,6 +262,7 @@ def run_tests(
     }
 
 
-def test_packages_exist() -> bool:
+def packages_exist_check() -> bool:
+    """Совместимая обёртка для ручного запуска сетевой проверки каталога."""
     result = run_tests()
     return result["errors"] == 0
